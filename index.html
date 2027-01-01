@@ -2,7 +2,7 @@
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>特殊部隊タクティクス</title>
+<title>IRON SQUAD</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;font-family:system-ui,sans-serif;background:#1d2422;color:#e6e8df;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
@@ -15,7 +15,7 @@ button:disabled{opacity:.4}
 canvas{display:block}
 </style>
 <div id="menu">
-  <h2>特殊部隊タクティクス</h2>
+  <h2>IRON SQUAD</h2>
   <input id="name" placeholder="名前" maxlength="12">
   <p><button id="create">ルームを作る</button></p>
   <input id="code" placeholder="ルームコード" maxlength="5"><button id="join">参加する</button>
@@ -25,7 +25,7 @@ canvas{display:block}
 <div id="game">
   <div id="top"></div>
   <div id="view"><canvas id="cv"></canvas></div>
-  <div id="bar"><button id="next">次の兵士</button><button id="out">縮小</button><button id="in">拡大</button><button id="end">行動終了</button></div>
+  <div id="bar"><button id="reload">リロード</button><button id="watch">警戒</button><button id="next">次の兵士</button><button id="out">縮小</button><button id="in">拡大</button><button id="end">行動終了</button></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -65,11 +65,11 @@ function el(tag,text,click,parent){
 const myTurn=()=>g.players[g.you].team===g.teams[g.turn]&&!g.players[g.you].done;
 
 function distances(u){
-  const S=g.size,from=u.y*S+u.x;
-  const blocked=new Set([...g.walls,...g.units.map(v=>v.y*S+v.x)]);
+  const S=g.size,from=u.y*S+u.x,step=u.inj===3?2:1;
+  const blocked=new Set([...g.walls,...g.lows,...g.units.filter(Boolean).map(v=>v.y*S+v.x)]);
   const d={[from]:0},queue=[from];
   for(const c of queue){
-    if(d[c]>=u.ap)continue;
+    if((d[c]+1)*step>u.ap)continue;
     for(const n of [c-S,c+S,c%S?c-1:-1,c%S<S-1?c+1:-1]){
       if(n<0||n>=S*S||n in d||blocked.has(n))continue;
       d[n]=d[c]+1;queue.push(n);
@@ -92,9 +92,11 @@ function render(){
     return;
   }
   const t=g.teams[g.turn],u=g.units[sel];
-  $("top").textContent=`ルーム ${code}　ラウンド${g.round}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　選択中 AP ${u.ap}`:"");
+  $("top").textContent=g.winner!==undefined?TEAMS[g.winner]+"チームの勝利！":`ルーム ${code}　ラウンド${g.round}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　AP ${u.ap} 弾${u.ammo}/5 ${["無傷","軽傷","中傷","重傷","行動不能"][u.inj]}`:"")+(g.log.length?"｜"+g.log.join(" / "):"");
+  if(g.winner!==undefined&&g.isHost)el("button","ロビーへ",()=>send({t:"lobby"}),$("top"));
   $("top").style.color=COLORS[t];
   $("end").disabled=!myTurn();
+  $("reload").disabled=$("watch").disabled=!(myTurn()&&u&&u.owner===g.you&&u.inj<4);
   draw();
   if(!centered){centered=true;next()}
 }
@@ -105,35 +107,42 @@ function draw(){
   const box=(i,color)=>{c.fillStyle=color;c.fillRect(i%S*cell,Math.floor(i/S)*cell,cell-1,cell-1)};
   for(let i=0;i<S*S;i++)box(i,"#39463f");
   g.walls.forEach(i=>box(i,"#8a8f86"));
+  g.lows.forEach(i=>box(i,"#6e6046"));
   const u=g.units[sel];
   if(u&&u.owner===g.you&&myTurn())for(const i in distances(u))box(+i,"#52685c");
   if(target!==null)box(target,"#d9dccb");
   c.textAlign="center";c.textBaseline="middle";c.font=`bold ${cell*.5}px system-ui`;
+  g.ghosts.forEach(s=>{c.fillStyle="#b9bdb4";c.fillText("?",(s.x+.5)*cell,(s.y+.5)*cell)});
   g.units.forEach((v,i)=>{
+    if(!v)return;
     const x=(v.x+.5)*cell,y=(v.y+.5)*cell;
     c.beginPath();c.arc(x,y,cell*.4,0,7);c.fillStyle=COLORS[v.team];c.fill();
     c.lineWidth=3;c.strokeStyle=i===sel?"#fff":v.owner===g.you?"#111":COLORS[v.team];c.stroke();
-    c.fillStyle="#111";c.fillText(v.ap,x,y);
+    c.fillStyle="#111";c.fillText(v.inj===4?"×":(v.medic?"＋":"")+v.ap,x,y);
+    c.fillStyle="#ff5a4d";for(let k=0;k<v.inj&&k<3;k++)c.fillRect(x-cell*.35+k*cell*.25,y+cell*.34,cell*.18,cell*.14);
+    if(v.watch){c.strokeStyle="#fff";c.lineWidth=1;c.strokeRect(x-cell*.45,y-cell*.45,cell*.9,cell*.9)}
   });
 }
 
 // 1回目のタップで行き先を選び、同じマスをもう一度タップで移動
 $("cv").onclick=e=>{
   const x=Math.floor(e.offsetX/cell),y=Math.floor(e.offsetY/cell),i=y*g.size+x;
-  const hit=g.units.findIndex(v=>v.x===x&&v.y===y),u=g.units[sel];
-  if(hit>=0){sel=hit;target=null}
-  else if(u&&u.owner===g.you&&myTurn()&&distances(u)[i]){
-    if(target===i){send({t:"move",id:sel,to:i});target=null}else target=i;
-  }else target=null;
+  const hit=g.units.findIndex(v=>v&&v.x===x&&v.y===y),u=g.units[sel];
+  const v=g.units[hit],mine=u&&u.owner===g.you&&myTurn();
+  const usable=mine&&(v?v.team!==u.team||(u.medic&&v!==u&&v.inj&&Math.abs(v.x-u.x)+Math.abs(v.y-u.y)===1):distances(u)[i]);
+  if(usable){
+    if(target===i){send({t:"tap",id:sel,to:i});target=null}else target=i;
+  }else{if(v)sel=hit;target=null}
   render();
 };
 function next(){
-  const mine=g.units.map((v,i)=>i).filter(i=>g.units[i].owner===g.you);
+  const mine=g.units.map((v,i)=>i).filter(i=>g.units[i]?.owner===g.you);
   sel=mine[(mine.indexOf(sel)+1)%mine.length];target=null;render();
   const u=g.units[sel],V=$("view");
   V.scrollTo((u.x+.5)*cell-V.clientWidth/2,(u.y+.5)*cell-V.clientHeight/2);
 }
 $("next").onclick=next;
+for(const t of ["reload","watch"])$(t).onclick=()=>send({t,id:sel});
 $("in").onclick=()=>{cell=Math.min(44,cell+6);draw()};
 $("out").onclick=()=>{cell=Math.max(10,cell-6);draw()};
 $("end").onclick=()=>{target=null;send({t:"end"})};
