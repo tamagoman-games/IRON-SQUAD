@@ -30,7 +30,7 @@ canvas{display:block}
 <script>
 const $=id=>document.getElementById(id);
 const COLORS=["#4d9de0","#e15554","#5bb35b","#e1bc29"],TEAMS=["青","赤","緑","黄"];
-let ws,g,code,sel=null,target=null,cell=28,centered=false;
+let anim=null,raf=0,vision=new Set(),ws,g,code,sel=null,target=null,cell=28,centered=false;
 const store=(k,v)=>{try{if(v!==undefined)localStorage.setItem(k,v);return localStorage.getItem(k)}catch{return null}};
 const pid=store("pid")||store("pid",Math.random().toString(36).slice(2)+Date.now().toString(36))||Math.random().toString(36).slice(2);
 $("name").value=store("name")||"";
@@ -44,7 +44,9 @@ function connect(create){
   ws.onmessage=e=>{
     const m=JSON.parse(e.data);
     if(m.err){rejected=true;$("msg").textContent=m.err;return}
-    g=m;location.hash=code;render();
+    g=m;location.hash=code;
+    if(g.started){vision=teamVision();if(g.moves.length)anim={steps:g.moves,start:performance.now()}}else anim=null;
+    render();if(anim&&!raf)tick();
   };
   ws.onclose=()=>{if(rejected)return;$(g?.started?"top":"msg").textContent="再接続しています…";setTimeout(()=>connect(false),2000)};
 }
@@ -90,6 +92,39 @@ function MISSION(){
   if(g.mission==="defend")return def?"拠点の枠を守れ":`敵拠点を2回確保せよ(${g.score[me]||0}/2)`;
   const n=g.mission==="supply"?"物資":"人質";
   return def?n+"を守れ":n+"を自陣へ運べ";
+}
+// 味方全員の視界。兵科ごとに固定で、APや負傷では狭くならない(行動不能は除く)
+function los(a,b){
+  const S=g.size;
+  if(a.y*S+a.x>b.y*S+b.x)[a,b]=[b,a];
+  const n=Math.max(Math.abs(b.x-a.x),Math.abs(b.y-a.y));
+  for(let i=1;i<n;i++){
+    if(g.wallSet.has(Math.round(a.y+(b.y-a.y)*i/n)*S+Math.round(a.x+(b.x-a.x)*i/n)))return false;
+  }
+  return true;
+}
+function teamVision(){
+  const S=g.size,set=new Set(),team=g.players[g.you].team;
+  g.wallSet=new Set(g.walls);
+  for(const u of g.units){
+    if(!u||u.team!==team||u.inj>=4)continue;
+    const r=g.classes[u.c].view;
+    for(let y=Math.max(0,u.y-r);y<=Math.min(S-1,u.y+r);y++)for(let x=Math.max(0,u.x-r);x<=Math.min(S-1,u.x+r);x++)
+      if(!set.has(y*S+x)&&Math.hypot(x-u.x,y-u.y)<=r&&los(u,{x,y}))set.add(y*S+x);
+  }
+  return set;
+}
+function tick(){raf=0;draw();if(anim)raf=requestAnimationFrame(tick)}
+// アニメーション中に兵士を描く位置(nullなら描かない)
+function shown(i,v,k,f){
+  if(!anim)return v;
+  let first,last,cur,later;
+  anim.steps.forEach((s,j)=>{if(s.i!==i)return;first||=s;if(j<k)last=s;else if(j===k)cur=s;else later||=s});
+  if(!first)return v;
+  const base=v||{team:first.team,c:first.c,ap:"",inj:0,owner:-1};
+  if(cur)return{...base,x:cur.px+(cur.x-cur.px)*f,y:cur.py+(cur.y-cur.py)*f,walking:f};
+  if(last)return v||later?{...base,x:last.x,y:last.y}:null;
+  return first.was?{...base,x:first.px,y:first.py}:null;
 }
 function render(){
   $("menu").hidden=true;
@@ -148,16 +183,16 @@ function draw(){
   const S=g.size,cv=$("cv"),c=cv.getContext("2d");
   cv.width=cv.height=S*cell;
   const box=(i,color)=>{c.fillStyle=color;c.fillRect(i%S*cell,Math.floor(i/S)*cell,cell-1,cell-1)};
-  for(let i=0;i<S*S;i++)box(i,"#39463f");
-  g.walls.forEach(i=>box(i,"#8a8f86"));
-  g.lows.forEach(i=>box(i,"#6e6046"));
+  for(let i=0;i<S*S;i++)box(i,vision.has(i)?"#4a5c50":"#252d2a");
+  g.walls.forEach(i=>box(i,vision.has(i)?"#a3a89e":"#6b706a"));
+  g.lows.forEach(i=>box(i,vision.has(i)?"#8a7650":"#564c39"));
   // 味方が中か2マス以内にいる建物は屋根を透過
   for(const [x,y,bw,bh] of g.roofs||[]){
     const near=g.units.some(v=>v&&v.team===g.players[g.you].team&&v.inj<4&&v.x>=x-2&&v.x<x+bw+2&&v.y>=y-2&&v.y<y+bh+2);
     c.fillStyle=near?"rgba(150,85,60,.18)":"#96553c";c.fillRect(x*cell,y*cell,bw*cell-1,bh*cell-1);
   }
   const u=g.units[sel];
-  if(u&&u.owner===g.you&&myTurn())for(const i in distances(u))box(+i,"#52685c");
+  if(u&&u.owner===g.you&&myTurn())for(const i in distances(u))box(+i,"#3f6f96");
   if(target!==null)box(target,"#d9dccb");
   const frame=(p,color)=>{c.strokeStyle=color;c.lineWidth=3;c.strokeRect((p.x-2)*cell,(p.y-2)*cell,cell*5,cell*5)};
   if(g.zone)frame(g.zone,"#f2e9a0");
@@ -166,9 +201,13 @@ function draw(){
   g.ghosts.forEach(s=>{c.fillStyle="#b9bdb4";c.fillText("?",(s.x+.5)*cell,(s.y+.5)*cell)});
   const text=(s,x,y,color)=>{c.fillStyle=color;c.fillText(s,(x+.5)*cell,(y+.5)*cell)};
   if(g.item&&g.item.by===null)text(g.mission==="hostage"?"人":"物",g.item.x,g.item.y,"#fff");
-  g.units.forEach((v,i)=>{
+  let k=0,f=0;
+  if(anim){const t=(performance.now()-anim.start)/130;k=Math.floor(t);f=t-k;if(k>=anim.steps.length)anim=null}
+  g.units.forEach((final,i)=>{
+    const v=shown(i,final,k,f);
     if(!v)return;
-    const x=(v.x+.5)*cell,y=(v.y+.5)*cell;
+    // 歩いている間は上下に弾ませる
+    const x=(v.x+.5)*cell,y=(v.y+.5)*cell-(v.walking===undefined?0:Math.abs(Math.sin(v.walking*Math.PI))*cell*.25);
     c.beginPath();c.arc(x,y,cell*.4,0,7);c.fillStyle=COLORS[v.team];c.fill();
     c.lineWidth=3;c.strokeStyle=i===sel?"#fff":v.owner===g.you?"#111":COLORS[v.team];c.stroke();
     c.fillStyle="#111";c.fillText(v.inj===4?"×":g.classes[v.c].mark+v.ap,x,y);

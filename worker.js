@@ -143,6 +143,8 @@ export class Room {
       if (g.winner >= 0) s.wins[g.winner] = (s.wins[g.winner] || 0) + 1;
       s.over = s.no >= 5 || Object.values(s.wins).some(n => n >= 3);
     }
+    const moves = g.moves || [];
+    delete g.moves;
     await this.ctx.storage.put("g", g);
     const on = this.online(skip);
     for (const ws of this.ctx.getWebSockets()) {
@@ -156,6 +158,7 @@ export class Room {
         const vis = units.map(u => u.team === team || g.winner !== undefined || sees(g, team, u));
         rest.units = units.map((u, i) => !vis[i] ? null : u.team === team ? u : { ...u, ap: "", ammo: "" });
         rest.ghosts = Object.entries(seen[team] || {}).filter(([i, s]) => !vis[i] && g.round - s.round <= 2).map(([, s]) => s);
+        rest.moves = moves.filter(m => m.now.includes(team)).map(({ now, was, ...m }) => ({ ...m, was: was.includes(team) }));
         rest.pins = Object.values(pins || {}).filter(x => x.team === team);
         if (rest.item && rest.item.by !== null && !vis[rest.item.by]) rest.item = null;
         rest.log = (logs[team] || []).slice(-2);
@@ -298,7 +301,10 @@ function walk(g, u, to) {
   for (let c = to; c !== from; c = prev[c]) path.unshift(c);
   for (const c of path) {
     if (g.winner !== undefined || u.ap < step || u.inj === 4 || g.units.some(v => v.y * S + v.x === c)) break;
+    const viewers = () => g.teams.filter(t => t === u.team || sees(g, t, u));
+    const was = viewers(), px = u.x, py = u.y;
     u.x = c % S; u.y = Math.floor(c / S); u.ap = Math.max(0, u.ap - step);
+    (g.moves ||= []).push({ i: idx, px, py, x: u.x, y: u.y, team: u.team, c: u.c, was, now: viewers() });
     for (const e of g.units) {
       if (u.inj < 4 && e.team !== u.team && e.watch && e.inj < 4 && e.ammo && dist(e, u) <= CLASSES[e.c].range && los(g, e, u)) {
         e.watch--; shoot(g, e, u);
