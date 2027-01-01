@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>特殊部隊タクティクス</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:system-ui,sans-serif;background:#1d2422;color:#e6e8df;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+button,input{font:inherit;padding:10px 14px;margin:4px;border:1px solid #66756d;border-radius:4px;background:#2d3834;color:inherit}
+button:disabled{opacity:.4}
+#menu,#lobby{max-width:420px;margin:auto;padding:16px}
+#game{display:none;flex-direction:column;height:100dvh}
+#top,#bar{padding:6px 8px}
+#view{flex:1;overflow:auto;touch-action:pan-x pan-y}
+canvas{display:block}
+</style>
+<div id="menu">
+  <h2>特殊部隊タクティクス</h2>
+  <input id="name" placeholder="名前" maxlength="12">
+  <p><button id="create">ルームを作る</button></p>
+  <input id="code" placeholder="ルームコード" maxlength="5"><button id="join">参加する</button>
+  <p id="msg"></p>
+</div>
+<div id="lobby" hidden></div>
+<div id="game">
+  <div id="top"></div>
+  <div id="view"><canvas id="cv"></canvas></div>
+  <div id="bar"><button id="next">次の兵士</button><button id="out">縮小</button><button id="in">拡大</button><button id="end">行動終了</button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const COLORS=["#4d9de0","#e15554","#5bb35b","#e1bc29"],TEAMS=["青","赤","緑","黄"];
+let ws,g,code,sel=null,target=null,cell=28,centered=false;
+const store=(k,v)=>{try{if(v!==undefined)localStorage.setItem(k,v);return localStorage.getItem(k)}catch{return null}};
+const pid=store("pid")||store("pid",Math.random().toString(36).slice(2)+Date.now().toString(36))||Math.random().toString(36).slice(2);
+$("name").value=store("name")||"";
+$("code").value=location.hash.slice(1);
+
+function connect(create){
+  const q=new URLSearchParams({room:code,pid,name:$("name").value,create:create?1:0});
+  ws=new WebSocket(location.origin.replace(/^http/,"ws")+"/ws?"+q);
+  let rejected=false;
+  ws.onmessage=e=>{
+    const m=JSON.parse(e.data);
+    if(m.err){rejected=true;$("msg").textContent=m.err;return}
+    g=m;location.hash=code;render();
+  };
+  ws.onclose=()=>{if(rejected)return;$(g?.started?"top":"msg").textContent="再接続しています…";setTimeout(()=>connect(false),2000)};
+}
+function enter(create){
+  code=create?Array.from({length:5},()=>"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.random()*32|0]).join(""):$("code").value.trim().toUpperCase();
+  if(code.length!==5){$("msg").textContent="5文字のコードを入力してください";return}
+  store("name",$("name").value);
+  $("create").disabled=$("join").disabled=true;
+  setTimeout(()=>$("create").disabled=$("join").disabled=false,2000);
+  connect(create);
+}
+$("create").onclick=()=>enter(true);
+$("join").onclick=()=>enter(false);
+const send=m=>{if(ws.readyState===1)ws.send(JSON.stringify(m))};
+
+function el(tag,text,click,parent){
+  const e=document.createElement(tag);e.textContent=text;e.onclick=click;parent.append(e);return e;
+}
+const myTurn=()=>g.players[g.you].team===g.teams[g.turn]&&!g.players[g.you].done;
+
+function distances(u){
+  const S=g.size,from=u.y*S+u.x;
+  const blocked=new Set([...g.walls,...g.units.map(v=>v.y*S+v.x)]);
+  const d={[from]:0},queue=[from];
+  for(const c of queue){
+    if(d[c]>=u.ap)continue;
+    for(const n of [c-S,c+S,c%S?c-1:-1,c%S<S-1?c+1:-1]){
+      if(n<0||n>=S*S||n in d||blocked.has(n))continue;
+      d[n]=d[c]+1;queue.push(n);
+    }
+  }
+  return d;
+}
+
+function render(){
+  $("menu").hidden=true;
+  $("lobby").hidden=g.started;
+  $("game").style.display=g.started?"flex":"none";
+  if(!g.started){
+    const L=$("lobby");L.replaceChildren();
+    el("h2","ルーム "+code,null,L);
+    g.players.forEach(p=>el("p",TEAMS[p.team]+"チーム　"+p.name+(p.on?"":"（切断中）"),null,L).style.color=COLORS[p.team]);
+    TEAMS.forEach((t,i)=>el("button",t+"に入る",()=>send({t:"team",team:i}),L));
+    if(g.isHost)el("button","対戦を始める",()=>send({t:"start"}),L).disabled=new Set(g.players.map(p=>p.team)).size<2;
+    else el("p","ホストの開始を待っています",null,L);
+    return;
+  }
+  const t=g.teams[g.turn],u=g.units[sel];
+  $("top").textContent=`ルーム ${code}　ラウンド${g.round}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　選択中 AP ${u.ap}`:"");
+  $("top").style.color=COLORS[t];
+  $("end").disabled=!myTurn();
+  draw();
+  if(!centered){centered=true;next()}
+}
+
+function draw(){
+  const S=g.size,cv=$("cv"),c=cv.getContext("2d");
+  cv.width=cv.height=S*cell;
+  const box=(i,color)=>{c.fillStyle=color;c.fillRect(i%S*cell,Math.floor(i/S)*cell,cell-1,cell-1)};
+  for(let i=0;i<S*S;i++)box(i,"#39463f");
+  g.walls.forEach(i=>box(i,"#8a8f86"));
+  const u=g.units[sel];
+  if(u&&u.owner===g.you&&myTurn())for(const i in distances(u))box(+i,"#52685c");
+  if(target!==null)box(target,"#d9dccb");
+  c.textAlign="center";c.textBaseline="middle";c.font=`bold ${cell*.5}px system-ui`;
+  g.units.forEach((v,i)=>{
+    const x=(v.x+.5)*cell,y=(v.y+.5)*cell;
+    c.beginPath();c.arc(x,y,cell*.4,0,7);c.fillStyle=COLORS[v.team];c.fill();
+    c.lineWidth=3;c.strokeStyle=i===sel?"#fff":v.owner===g.you?"#111":COLORS[v.team];c.stroke();
+    c.fillStyle="#111";c.fillText(v.ap,x,y);
+  });
+}
+
+// 1回目のタップで行き先を選び、同じマスをもう一度タップで移動
+$("cv").onclick=e=>{
+  const x=Math.floor(e.offsetX/cell),y=Math.floor(e.offsetY/cell),i=y*g.size+x;
+  const hit=g.units.findIndex(v=>v.x===x&&v.y===y),u=g.units[sel];
+  if(hit>=0){sel=hit;target=null}
+  else if(u&&u.owner===g.you&&myTurn()&&distances(u)[i]){
+    if(target===i){send({t:"move",id:sel,to:i});target=null}else target=i;
+  }else target=null;
+  render();
+};
+function next(){
+  const mine=g.units.map((v,i)=>i).filter(i=>g.units[i].owner===g.you);
+  sel=mine[(mine.indexOf(sel)+1)%mine.length];target=null;render();
+  const u=g.units[sel],V=$("view");
+  V.scrollTo((u.x+.5)*cell-V.clientWidth/2,(u.y+.5)*cell-V.clientHeight/2);
+}
+$("next").onclick=next;
+$("in").onclick=()=>{cell=Math.min(44,cell+6);draw()};
+$("out").onclick=()=>{cell=Math.max(10,cell-6);draw()};
+$("end").onclick=()=>{target=null;send({t:"end"})};
+</script>
+</html>
