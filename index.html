@@ -79,6 +79,11 @@ function distances(u){
   return d;
 }
 
+const WINS=()=>[...new Set(g.players.map(p=>p.team).concat(g.teams||[]))].sort().map(t=>TEAMS[t]+(g.series.wins[t]||0)).join("-");
+function RESULT(){
+  const r=Object.entries(g.series.wins).sort((a,b)=>b[1]-a[1]);
+  return !r.length||r[1]?.[1]===r[0][1]?"引き分け":TEAMS[r[0][0]]+"チームの優勝";
+}
 function MISSION(){
   const me=g.players[g.you].team,def=g.defender===me;
   if(g.mission==="hold")return"占領 "+g.teams.map(t=>TEAMS[t]+(g.score[t]||0)).join("・");
@@ -91,7 +96,9 @@ function render(){
   $("lobby").hidden=g.started;
   $("game").style.display=g.started?"flex":"none";
   if(!g.started){
+    centered=false;sel=target=null;
     const L=$("lobby");L.replaceChildren();
+    if(g.series)el("h2",`第${g.series.no}ラウンドの編成　${WINS()}`,null,L);
     el("h2","ルーム "+code,null,L);
     g.players.forEach(p=>el("p",TEAMS[p.team]+"チーム　"+p.name+(p.on?"":"（切断中）"),null,L).style.color=COLORS[p.team]);
     const url=location.origin+"/#"+code;
@@ -101,25 +108,25 @@ function render(){
     },L);
     el("p",url,null,L).style.cssText="user-select:all;word-break:break-all;font-size:13px";
     const count=g.squad.reduce((a,n)=>a+n,0),cost=g.squad.reduce((a,n,i)=>a+n*g.classes[i].cost,0);
-    el("h3",`部隊編成　${count}人（5〜8）　${cost}/${g.budget}pt`,null,L);
+    el("h3",`部隊編成　${count}人（3〜8）　${cost}/${g.budget}pt`,null,L);
     const change=(i,d)=>send({t:"squad",squad:g.squad.map((n,k)=>k===i?n+d:n)});
     g.classes.forEach((k,i)=>{
       const row=el("div","",null,L);
-      el("button","−",()=>change(i,-1),row).disabled=!g.squad[i]||count<=5;
+      el("button","−",()=>change(i,-1),row).disabled=!g.squad[i]||count<=3;
       el("button","＋",()=>change(i,1),row).disabled=count>=8||cost+k.cost>g.budget;
       el("span",` ${k.name} ×${g.squad[i]}（${k.cost}pt・射程${k.range}・弾${k.mag}）`,null,row);
     });
-    el("p","5人の時は、先に＋で追加してから−で外すと入れ替えられます",null,L);
-    TEAMS.forEach((t,i)=>el("button",t+"に入る",()=>send({t:"team",team:i}),L));
+    el("p","BO5（3勝先取）。ラウンドごとに予算が増えます",null,L);
+    if(!g.series)TEAMS.forEach((t,i)=>el("button",t+"に入る",()=>send({t:"team",team:i}),L));
     el("h3","CPU戦："+["なし","弱い","普通","強い"][g.cpu||0],null,L);
-    if(g.isHost)["なし","弱い","普通","強い"].forEach((n,i)=>el("button",n,()=>send({t:"cpu",level:i}),L));
+    if(g.isHost&&!g.series)["なし","弱い","普通","強い"].forEach((n,i)=>el("button",n,()=>send({t:"cpu",level:i}),L));
     el("br","",null,L);
     const M={hold:"拠点占領",defend:"拠点防衛",supply:"物資回収",hostage:"人質救出"};
-    el("h3",`任務：${M[g.mission||"hold"]}　${g.limit||20}ラウンド`,null,L);
-    if(g.isHost){
+    el("h3",`任務：${M[g.mission||"hold"]}　${g.limit||20}ターン`,null,L);
+    if(g.isHost&&!g.series){
       for(const k in M)el("button",M[k],()=>send({t:"rule",mission:k}),L);
       el("br","",null,L);
-      for(const n of [15,20,30])el("button",n+"R",()=>send({t:"rule",limit:n}),L);
+      for(const n of [15,20,30])el("button",n+"ターン",()=>send({t:"rule",limit:n}),L);
       el("br","",null,L);
     }
     const used=new Set(g.players.map(p=>p.team)).size;
@@ -128,8 +135,8 @@ function render(){
     return;
   }
   const t=g.teams[g.turn],u=g.units[sel];
-  $("top").textContent=g.winner!==undefined?(g.winner<0?"引き分け":TEAMS[g.winner]+"チームの勝利！"):`${MISSION()}　R${g.round}/${g.limit}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　AP ${u.ap} 弾${u.ammo}/${g.classes[u.c].mag} ${["無傷","軽傷","中傷","重傷","行動不能"][u.inj]}`:"")+(g.log.length?"｜"+g.log.join(" / "):"");
-  if(g.winner!==undefined&&g.isHost)el("button","ロビーへ",()=>send({t:"lobby"}),$("top"));
+  $("top").textContent=g.winner!==undefined?(g.winner<0?"引き分け":TEAMS[g.winner]+"チームがラウンド勝利！")+"　"+WINS()+(g.series.over?"　試合終了："+RESULT():""):`R${g.series.no} ${WINS()}　${MISSION()}　${g.round}/${g.limit}ターン　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　AP ${u.ap} 弾${u.ammo}/${g.classes[u.c].mag} ${["無傷","軽傷","中傷","重傷","行動不能"][u.inj]}`:"")+(g.log.length?"｜"+g.log.join(" / "):"");
+  if(g.winner!==undefined&&g.isHost)el("button",g.series.over?"ロビーへ":"次のラウンドの編成へ",()=>send({t:"lobby"}),$("top"));
   $("top").style.color=COLORS[t];
   $("end").disabled=!myTurn();
   $("reload").disabled=$("watch").disabled=!(myTurn()&&u&&u.owner===g.you&&u.inj<4);

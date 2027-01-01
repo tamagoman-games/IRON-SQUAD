@@ -13,7 +13,6 @@ export default {
 };
 
 const MAXAP = 6;
-const BUDGET = 700;
 const CLASSES = [
   { name: "ライフルマン", mark: "", cost: 90, range: 8, view: 9, mag: 5, dmg: 1 },
   { name: "衛生兵", mark: "＋", cost: 100, range: 5, view: 9, mag: 5, dmg: 1 },
@@ -22,11 +21,23 @@ const CLASSES = [
   { name: "サポート", mark: "支", cost: 120, range: 9, view: 9, mag: 8, dmg: 1 },
   { name: "軽装兵", mark: "軽", cost: 80, range: 6, view: 9, mag: 5, dmg: 1 }
 ];
-const DEFAULT = [2, 1, 1, 1, 0, 0];
-const valid = s => {
+// 予算は1ラウンド目300、以降150ずつ増え、直前に負けたチームは+50(上限900)
+const budget = (g, team) => {
+  const s = g.series;
+  if (!s || s.no === 1) return 300;
+  return Math.min(900, 300 + 150 * (s.no - 1) + (s.last >= 0 && s.last !== team ? 50 : 0));
+};
+// 予算内で自動編成(CPUと未編成の人用)
+const auto = money => {
+  const s = CLASSES.map(() => 0);
+  for (const c of [0, 1, 2, 3, 4, 0, 0, 5]) if (CLASSES[c].cost <= money) { s[c]++; money -= CLASSES[c].cost; }
+  return s;
+};
+const squadOf = (g, p) => valid(p.squad, budget(g, p.team)) ? p.squad : auto(budget(g, p.team));
+const valid = (s, money) => {
   if (!Array.isArray(s) || s.length !== CLASSES.length || !s.every(n => Number.isInteger(n) && n >= 0)) return false;
   const count = s.reduce((a, n) => a + n, 0);
-  return count >= 5 && count <= 8 && s.reduce((a, n, i) => a + n * CLASSES[i].cost, 0) <= BUDGET;
+  return count >= 3 && count <= 8 && s.reduce((a, n, i) => a + n * CLASSES[i].cost, 0) <= money;
 };
 
 export class Room {
@@ -45,7 +56,7 @@ export class Room {
     else {
       g = g || { players: [], host: pid, started: false };
       if (!g.players.some(p => p.pid === pid)) {
-        if (g.started) err = "このルームは対戦中です";
+        if (g.started || g.series) err = "このルームは対戦中です";
         else if (g.players.length >= 8) err = "満員です";
         else g.players.push({ pid, name, team: g.players.length % 2, done: false });
       }
@@ -68,10 +79,10 @@ export class Room {
     const p = g?.players.find(x => x.pid === me);
     if (!p || !m) return;
     if (!g.started) {
-      if (m.t === "team" && [0, 1, 2, 3].includes(m.team)) p.team = m.team;
-      if (m.t === "squad" && valid(m.squad)) p.squad = m.squad;
-      if (m.t === "cpu" && me === g.host && [0, 1, 2, 3].includes(m.level)) g.cpu = m.level;
-      if (m.t === "rule" && me === g.host) {
+      if (!g.series && m.t === "team" && [0, 1, 2, 3].includes(m.team)) p.team = m.team;
+      if (m.t === "squad" && valid(m.squad, budget(g, p.team))) p.squad = m.squad;
+      if (!g.series && m.t === "cpu" && me === g.host && [0, 1, 2, 3].includes(m.level)) g.cpu = m.level;
+      if (!g.series && m.t === "rule" && me === g.host) {
         if (["hold", "defend", "supply", "hostage"].includes(m.mission)) g.mission = m.mission;
         if ([15, 20, 30].includes(m.limit)) g.limit = m.limit;
       }
@@ -87,7 +98,8 @@ export class Room {
       checkWin(g); this.advance(g);
       if (g.winner === undefined && !alive(g, g.teams[g.turn])) { nextTurn(g); this.cpuTurns(g); }
     } else if (m.t === "lobby" && me === g.host && g.winner !== undefined) {
-      g.started = false; delete g.winner; g.players = g.players.filter(x => !x.cpu); g.players.forEach(x => x.done = false);
+      g.started = false; delete g.winner; delete g.scored;
+      if (g.series.over) delete g.series; else g.series.no++; g.players = g.players.filter(x => !x.cpu); g.players.forEach(x => x.done = false);
     } else if (p.team === g.teams[g.turn]) {
       const u = g.units[m.id];
       if (!p.done && u && u.owner === g.players.indexOf(p) && u.inj < 4 && g.winner === undefined) act(g, u, m);
@@ -125,6 +137,12 @@ export class Room {
   }
 
   async save(g, skip) {
+    const s = g.series;
+    if (g.started && g.winner !== undefined && !g.scored) {
+      g.scored = true; s.last = g.winner;
+      if (g.winner >= 0) s.wins[g.winner] = (s.wins[g.winner] || 0) + 1;
+      s.over = s.no >= 5 || Object.values(s.wins).some(n => n >= 3);
+    }
     await this.ctx.storage.put("g", g);
     const on = this.online(skip);
     for (const ws of this.ctx.getWebSockets()) {
@@ -132,7 +150,7 @@ export class Room {
       const you = g.players.findIndex(p => p.pid === pid);
       if (ws === skip || you < 0) continue;
       const { host, players, seen, logs, units, pins, ...rest } = g;
-      rest.classes = CLASSES; rest.budget = BUDGET; rest.squad = players[you].squad || DEFAULT;
+      rest.classes = CLASSES; rest.budget = budget(g, players[you].team); rest.squad = squadOf(g, players[you]);
       const team = players[you].team;
       if (g.started) {
         const vis = units.map(u => u.team === team || g.winner !== undefined || sees(g, team, u));
@@ -152,13 +170,16 @@ export class Room {
 
 function start(g, map) {
   g.teams = [...new Set(g.players.map(p => p.team))].sort();
+  g.series ||= { no: 1, wins: {}, last: -1, over: false };
+  // ラウンドごとに手番順と攻守を入れ替える
+  g.teams.push(...g.teams.splice(0, (g.series.no - 1) % g.teams.length));
   g.cpuTeam = null;
   if (g.cpu) {
     // CPUは人間と同じ人数分の部隊で、最後に行動する
     g.cpuTeam = [0, 1, 2, 3].find(t => !g.teams.includes(t));
     g.teams.push(g.cpuTeam);
     const n = g.players.length;
-    for (let i = 0; i < n; i++) g.players.push({ cpu: true, name: "CPU" + (i + 1), team: g.cpuTeam, squad: [2, 1, 1, 1, 1, 0], done: false });
+    for (let i = 0; i < n; i++) g.players.push({ cpu: true, name: "CPU" + (i + 1), team: g.cpuTeam, done: false });
   }
   const S = g.size = g.teams.length > 2 ? 48 : 40;
   g.seen = {}; g.logs = {}; delete g.winner;
@@ -186,7 +207,7 @@ function start(g, map) {
   g.units = [];
   g.players.forEach((p, owner) => {
     const [cx, cy] = corners[g.teams.indexOf(p.team)];
-    (p.squad || DEFAULT).flatMap((n, c) => Array(n).fill(c)).forEach(c => {
+    squadOf(g, p).flatMap((n, c) => Array(n).fill(c)).forEach(c => {
       const n = used[p.team] = (used[p.team] ?? -1) + 1;
       // 下側の開始地点は内側へ向かって並べる
       const x = cx + n % 6, row = n / 6 | 0, y = cy > S / 2 ? cy + 5 - row : cy + row;
