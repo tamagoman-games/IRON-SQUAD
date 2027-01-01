@@ -70,9 +70,24 @@ export class Room {
     if (!g.started) {
       if (m.t === "team" && [0, 1, 2, 3].includes(m.team)) p.team = m.team;
       if (m.t === "squad" && valid(m.squad)) p.squad = m.squad;
-      if (m.t === "start" && me === g.host && new Set(g.players.map(x => x.team)).size > 1) start(g, ["urban", "field", "indoor"].includes(m.map) ? m.map : "urban");
+      if (m.t === "cpu" && me === g.host && [0, 1, 2, 3].includes(m.level)) g.cpu = m.level;
+      if (m.t === "rule" && me === g.host) {
+        if (["hold", "defend", "supply", "hostage"].includes(m.mission)) g.mission = m.mission;
+        if ([15, 20, 30].includes(m.limit)) g.limit = m.limit;
+      }
+      const used = new Set(g.players.map(x => x.team)).size;
+      if (m.t === "start" && me === g.host && ((g.mission || "hold") === "hold" ? (g.cpu ? used < 4 : used > 1) : used === (g.cpu ? 1 : 2))) start(g, ["urban", "field", "indoor"].includes(m.map) ? m.map : "urban");
+    } else if (m.t === "pin" && m.kind in { 集: 1, 移: 1, 警: 1, 攻: 1 } && m.to >= 0 && m.to < g.size * g.size) {
+      const key = g.players.indexOf(p) + m.kind, old = g.pins[key];
+      if (old && old.to === m.to) delete g.pins[key]; else g.pins[key] = { to: m.to | 0, kind: m.kind, team: p.team };
+    } else if (m.t === "surrender" && g.winner === undefined) {
+      const i = g.players.indexOf(p);
+      g.units.forEach(u => { if (u.owner === i) { u.inj = 4; u.gone = true; u.watch = false; } });
+      if (g.item && g.units[g.item.by]?.gone) g.item.by = null;
+      checkWin(g); this.advance(g);
+      if (g.winner === undefined && !alive(g, g.teams[g.turn])) { nextTurn(g); this.cpuTurns(g); }
     } else if (m.t === "lobby" && me === g.host && g.winner !== undefined) {
-      g.started = false; delete g.winner; g.players.forEach(x => x.done = false);
+      g.started = false; delete g.winner; g.players = g.players.filter(x => !x.cpu); g.players.forEach(x => x.done = false);
     } else if (p.team === g.teams[g.turn]) {
       const u = g.units[m.id];
       if (!p.done && u && u.owner === g.players.indexOf(p) && u.inj < 4 && g.winner === undefined) act(g, u, m);
@@ -99,7 +114,14 @@ export class Room {
     const on = this.online(skip);
     const t = g.teams[g.turn];
     const team = g.players.filter((p, i) => p.team === t && on.has(p.pid) && g.units.some(u => u.owner === i && u.inj < 4));
-    if (g.winner === undefined && team.length && team.every(p => p.done)) nextTurn(g);
+    if (g.winner === undefined && team.length && team.every(p => p.done)) {
+      nextTurn(g);
+      this.cpuTurns(g);
+    }
+  }
+
+  cpuTurns(g) {
+    while (g.winner === undefined && g.teams[g.turn] === g.cpuTeam) { runCpu(g); if (g.winner === undefined) nextTurn(g); }
   }
 
   async save(g, skip) {
@@ -109,13 +131,15 @@ export class Room {
       const pid = ws.deserializeAttachment()?.pid;
       const you = g.players.findIndex(p => p.pid === pid);
       if (ws === skip || you < 0) continue;
-      const { host, players, seen, logs, units, ...rest } = g;
+      const { host, players, seen, logs, units, pins, ...rest } = g;
       rest.classes = CLASSES; rest.budget = BUDGET; rest.squad = players[you].squad || DEFAULT;
       const team = players[you].team;
       if (g.started) {
         const vis = units.map(u => u.team === team || g.winner !== undefined || sees(g, team, u));
         rest.units = units.map((u, i) => !vis[i] ? null : u.team === team ? u : { ...u, ap: "", ammo: "" });
         rest.ghosts = Object.entries(seen[team] || {}).filter(([i, s]) => !vis[i] && g.round - s.round <= 2).map(([, s]) => s);
+        rest.pins = Object.values(pins || {}).filter(x => x.team === team);
+        if (rest.item && rest.item.by !== null && !vis[rest.item.by]) rest.item = null;
         rest.log = (logs[team] || []).slice(-2);
       }
       try {
@@ -128,15 +152,35 @@ export class Room {
 
 function start(g, map) {
   g.teams = [...new Set(g.players.map(p => p.team))].sort();
+  g.cpuTeam = null;
+  if (g.cpu) {
+    // CPUは人間と同じ人数分の部隊で、最後に行動する
+    g.cpuTeam = [0, 1, 2, 3].find(t => !g.teams.includes(t));
+    g.teams.push(g.cpuTeam);
+    const n = g.players.length;
+    for (let i = 0; i < n; i++) g.players.push({ cpu: true, name: "CPU" + (i + 1), team: g.cpuTeam, squad: [2, 1, 1, 1, 1, 0], done: false });
+  }
   const S = g.size = g.teams.length > 2 ? 48 : 40;
   g.seen = {}; g.logs = {}; delete g.winner;
   const corners = [[1, 1], [S - 7, S - 7], [S - 7, 1], [1, S - 7]];
   if (Math.random() < 0.5) corners.splice(0, 2, corners[1], corners[0]);
   const spawns = corners.slice(0, g.teams.length);
+  g.mission ||= "hold"; g.limit ||= 20; g.pins = {}; g.score = {};
+  // 防衛は先攻が守る側。回収と救出は先攻が攻める側
+  g.defender = g.mission === "defend" ? g.teams[0] : g.mission === "hold" ? null : g.teams[1];
+  const center = t => { const [x, y] = spawns[g.teams.indexOf(t)]; return { x: x + 3, y: y + 3 }; };
+  const mid = { x: S >> 1, y: S >> 1 };
+  g.zone = g.mission === "hold" ? mid : g.mission === "defend" ? center(g.defender) : null;
+  g.home = g.item = null;
+  if (g.mission === "supply" || g.mission === "hostage") { g.home = center(g.teams[0]); g.item = { ...center(g.defender), by: null }; }
   // 移動できて、開始地点の遮蔽物の数が偏らないマップが出るまで作り直す
   for (let i = 0; i < 60; i++) {
     makeMap(g, map, spawns);
     if (fair(g, spawns)) break;
+  }
+  if (g.mission === "hold") {
+    const open = i => Math.abs(i % S - mid.x) > 2 || Math.abs((i / S | 0) - mid.y) > 2;
+    g.walls = g.walls.filter(open); g.lows = g.lows.filter(open);
   }
   const used = {};
   g.units = [];
@@ -174,7 +218,7 @@ const label = (g, u) => g.players[u.owner].name + "の" + CLASSES[u.c].name;
 
 function remember(g) {
   for (const team of g.teams) g.units.forEach((u, i) => {
-    if (u.team !== team && sees(g, team, u)) (g.seen[team] ||= {})[i] = { x: u.x, y: u.y, round: g.round };
+    if (u.team !== team && sees(g, team, u)) (g.seen[team] ||= {})[i] = { x: u.x, y: u.y, round: g.round, down: u.inj === 4 };
   });
 }
 
@@ -204,7 +248,7 @@ function act(g, u, m) {
     if (t.inj < 4 && u.ap >= 3 && u.ammo && !u.shot && dist(u, t) <= CLASSES[u.c].range && los(g, u, t)) { u.ap -= 3; u.shot = true; shoot(g, u, t); }
   } else if (t) {
     const cost = t.inj === 4 ? 4 : 3;
-    if (u.medic && t !== u && t.inj && u.ap >= cost && Math.abs(u.x - x) + Math.abs(u.y - y) === 1) {
+    if (u.medic && !t.gone && t !== u && t.inj && u.ap >= cost && Math.abs(u.x - x) + Math.abs(u.y - y) === 1) {
       u.ap -= cost; t.inj = t.inj === 4 ? 3 : t.inj - 1;
     }
   } else if (g.walls.includes(m.to) || g.lows.includes(m.to)) {
@@ -218,7 +262,9 @@ function act(g, u, m) {
 
 // 1マスずつ移動し、警戒射撃を受ける
 function walk(g, u, to) {
-  const S = g.size, step = u.inj === 3 ? 2 : 1;
+  const S = g.size, idx = g.units.indexOf(u);
+  let step = u.inj === 3 ? 2 : 1;
+  if (g.mission === "hostage" && g.item.by === idx) step = 2;
   const known = g.units.filter(v => v.team === u.team || sees(g, u.team, v));
   const blocked = new Set([...g.walls, ...g.lows, ...known.map(v => v.y * S + v.x)]);
   const from = u.y * S + u.x, prev = { [from]: null }, d = { [from]: 0 }, q = [from];
@@ -230,7 +276,7 @@ function walk(g, u, to) {
   const path = [];
   for (let c = to; c !== from; c = prev[c]) path.unshift(c);
   for (const c of path) {
-    if (u.inj === 4 || g.units.some(v => v.y * S + v.x === c)) break;
+    if (g.winner !== undefined || u.ap < step || u.inj === 4 || g.units.some(v => v.y * S + v.x === c)) break;
     u.x = c % S; u.y = Math.floor(c / S); u.ap = Math.max(0, u.ap - step);
     for (const e of g.units) {
       if (u.inj < 4 && e.team !== u.team && e.watch && e.inj < 4 && e.ammo && dist(e, u) <= CLASSES[e.c].range && los(g, e, u)) {
@@ -238,18 +284,40 @@ function walk(g, u, to) {
       }
     }
     remember(g);
+    const it = g.item;
+    if (it && u.inj < 4 && u.team !== g.defender) {
+      if (it.by === null && near(u, it, 1)) { it.by = idx; if (g.mission === "hostage") step = 2; }
+      if (it.by === idx) { it.x = u.x; it.y = u.y; if (near(u, g.home, 2)) g.winner = u.team; }
+    }
   }
 }
 
 const alive = (g, team) => g.units.some(u => u.team === team && u.inj < 4);
+const near = (a, b, r) => Math.abs(a.x - b.x) <= r && Math.abs(a.y - b.y) <= r;
 function checkWin(g) {
+  if (g.item && g.item.by !== null && g.units[g.item.by].inj === 4) g.item.by = null;
   const left = g.teams.filter(t => alive(g, t));
-  if (left.length < 2) g.winner = left[0];
+  if (g.winner === undefined && left.length < 2) g.winner = left[0] ?? -1;
+}
+// ラウンドの終わりに占領の得点と時間切れを判定
+function endRound(g) {
+  if (g.zone) {
+    const inside = [...new Set(g.units.filter(u => u.inj < 4 && near(u, g.zone, 2)).map(u => u.team))];
+    if (inside.length === 1 && inside[0] !== g.defender) {
+      const t = inside[0];
+      g.score[t] = (g.score[t] || 0) + 1;
+      if (g.mission === "defend" && g.score[t] >= 2) g.winner = t;
+    }
+  }
+  if (g.winner !== undefined || g.round <= g.limit) return;
+  if (g.mission !== "hold") { g.winner = g.defender; return; }
+  const rank = g.teams.map(t => [(g.score[t] || 0) * 100 + g.units.filter(u => u.team === t && u.inj < 4).length, t]).sort((a, b) => b[0] - a[0]);
+  g.winner = rank[0][0] === rank[1][0] ? -1 : rank[0][1];
 }
 function nextTurn(g) {
   do {
     g.turn = (g.turn + 1) % g.teams.length;
-    if (g.turn === 0) g.round++;
+    if (g.turn === 0) { g.round++; endRound(g); }
   } while (!alive(g, g.teams[g.turn]));
   g.players.forEach(p => p.done = false);
   for (const u of g.units) {
@@ -316,4 +384,64 @@ function fair(g, spawns) {
     if (n >= 0 && n < S * S && !seen.has(n)) { seen.add(n); q.push(n); }
   }
   return spawns.every(([x, y]) => q.includes((y + 2) * S + x + 2));
+}
+
+// CPUは自分の部隊が見た情報だけで動き、操作は人間と同じ act() を通す
+function runCpu(g) {
+  const S = g.size, team = g.cpuTeam, level = g.cpu;
+  const adj = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) === 1;
+  const tap = (u, t) => act(g, u, { t: "tap", to: t.y * S + t.x });
+  for (const u of g.units) {
+    if (g.winner !== undefined) return;
+    if (u.team !== team || u.inj === 4) continue;
+    const c = CLASSES[u.c];
+    const friends = g.units.filter(v => v.team === team && v !== u);
+    if (u.medic) { const t = friends.find(v => v.inj && adj(u, v)); if (t) tap(u, t); }
+    const visible = () => g.units.filter(e => e.team !== team && e.inj < 4 && sees(g, team, e));
+    const shootNow = () => {
+      const list = visible().filter(e => dist(u, e) <= c.range && los(g, u, e));
+      if (level > 1) list.sort((a, b) => b.inj - a.inj || dist(u, a) - dist(u, b));
+      if (list[0] && u.ammo) tap(u, list[0]);
+    };
+    if (!u.ammo) act(g, u, { t: "reload" });
+    shootNow();
+    if (u.shot || u.inj === 4) continue;
+    let goals = visible();
+    if (!goals.length) goals = Object.values(g.seen[team] || {}).filter(s => !s.down && g.round - s.round <= 3);
+    if (level === 3 && u.medic) { const down = friends.filter(v => v.inj); if (down.length) goals = down; }
+    const searching = !goals.length;
+    const attackZone = g.zone && g.defender !== team;
+    if (attackZone) goals = [g.zone];
+    else if (searching && (g.item || g.zone)) goals = [g.item || g.zone];
+    if (!goals.length) {
+      const e = S - 4, spots = [[S >> 1, S >> 1], [3, 3], [e, e], [e, 3], [3, e]];
+      const [x, y] = spots[((g.round / 14 | 0) + u.owner) % spots.length];
+      goals = [{ x, y }];
+    }
+    const block = new Set([...g.walls, ...g.lows]);
+    const d = {}, q = goals.map(t => t.y * S + t.x);
+    q.forEach(i => d[i] = 0);
+    for (const i of q) for (const n of [i - S, i + S, i % S ? i - 1 : -1, i % S < S - 1 ? i + 1 : -1]) {
+      if (n >= 0 && n < S * S && !(n in d) && !block.has(n)) { d[n] = d[i] + 1; q.push(n); }
+    }
+    // 射撃分のAPを残して移動する
+    // 敵の情報がない間は全APで索敵する
+    const budget = level === 1 ? Math.min(searching ? 4 : 3, u.ap) : searching ? u.ap : u.ap - 3;
+    const known = g.units.filter(v => v.team === team || sees(g, team, v));
+    const taken = new Set([...block, ...known.map(v => v.y * S + v.x)]);
+    const from = u.y * S + u.x, steps = { [from]: 0 }, open = [from], cost = u.inj === 3 ? 2 : 1;
+    for (const i of open) for (const n of [i - S, i + S, i % S ? i - 1 : -1, i % S < S - 1 ? i + 1 : -1]) {
+      if (n >= 0 && n < S * S && !(n in steps) && !taken.has(n) && (steps[i] + 1) * cost <= budget) { steps[n] = steps[i] + 1; open.push(n); }
+    }
+    const covered = i => level === 3 && goals.some(t => {
+      const x = i % S, y = i / S | 0, dx = Math.sign(t.x - x), dy = Math.sign(t.y - y);
+      return (dx && g.lows.includes(i + dx)) || (dy && g.lows.includes(i + dy * S));
+    });
+    const score = i => (d[i] ?? 999) - (covered(i) ? 2.5 : 0);
+    const best = open.reduce((a, b) => score(b) < score(a) ? b : a, from);
+    if (best !== from) act(g, u, { t: "tap", to: best });
+    if (u.inj === 4 || level === 1) continue;
+    shootNow();
+    if (!u.shot) act(g, u, { t: "watch" });
+  }
 }

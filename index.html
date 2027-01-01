@@ -6,7 +6,7 @@
 <style>
 :root{color-scheme:dark}
 body{margin:0;font-family:system-ui,sans-serif;background:#1d2422;color:#e6e8df;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-button,input{font:inherit;padding:10px 14px;margin:4px;border:1px solid #66756d;border-radius:4px;background:#2d3834;color:inherit}
+button,input,select{font:inherit;padding:10px 14px;margin:4px;border:1px solid #66756d;border-radius:4px;background:#2d3834;color:inherit}
 button:disabled{opacity:.4}
 #menu,#lobby{max-width:420px;margin:auto;padding:16px}
 #game{display:none;flex-direction:column;height:100dvh}
@@ -25,7 +25,7 @@ canvas{display:block}
 <div id="game">
   <div id="top"></div>
   <div id="view"><canvas id="cv"></canvas></div>
-  <div id="bar"><button id="reload">リロード</button><button id="watch">警戒</button><button id="next">次の兵士</button><button id="out">縮小</button><button id="in">拡大</button><button id="end">行動終了</button></div>
+  <div id="bar"><select id="kind"><option value="">ピンなし</option><option value="集">集合</option><option value="移">移動先</option><option value="警">警戒</option><option value="攻">攻撃目標</option></select><button id="give">投了</button><button id="reload">リロード</button><button id="watch">警戒</button><button id="next">次の兵士</button><button id="out">縮小</button><button id="in">拡大</button><button id="end">行動終了</button></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -66,7 +66,7 @@ function el(tag,text,click,parent){
 const myTurn=()=>g.players[g.you].team===g.teams[g.turn]&&!g.players[g.you].done;
 
 function distances(u){
-  const S=g.size,from=u.y*S+u.x,step=u.inj===3?2:1;
+  const S=g.size,from=u.y*S+u.x,step=u.inj===3||(g.mission==="hostage"&&g.units[g.item?.by]===u)?2:1;
   const blocked=new Set([...g.walls,...g.lows,...g.units.filter(Boolean).map(v=>v.y*S+v.x)]);
   const d={[from]:0},queue=[from];
   for(const c of queue){
@@ -79,6 +79,13 @@ function distances(u){
   return d;
 }
 
+function MISSION(){
+  const me=g.players[g.you].team,def=g.defender===me;
+  if(g.mission==="hold")return"占領 "+g.teams.map(t=>TEAMS[t]+(g.score[t]||0)).join("・");
+  if(g.mission==="defend")return def?"拠点の枠を守れ":`敵拠点を2回確保せよ(${g.score[me]||0}/2)`;
+  const n=g.mission==="supply"?"物資":"人質";
+  return def?n+"を守れ":n+"を自陣へ運べ";
+}
 function render(){
   $("menu").hidden=true;
   $("lobby").hidden=g.started;
@@ -88,9 +95,9 @@ function render(){
     el("h2","ルーム "+code,null,L);
     g.players.forEach(p=>el("p",TEAMS[p.team]+"チーム　"+p.name+(p.on?"":"（切断中）"),null,L).style.color=COLORS[p.team]);
     const url=location.origin+"/#"+code;
-    el("button","招待URLを送る",()=>{
-      if(navigator.share)navigator.share({title:"IRON SQUAD",url}).catch(()=>{});
-      else navigator.clipboard?.writeText(url);
+    const copy=el("button","招待URLをコピー",()=>{
+      const ok=()=>copy.textContent="コピーしました",ng=()=>copy.textContent="下のURLを長押しでコピーしてください";
+      navigator.clipboard?navigator.clipboard.writeText(url).then(ok,ng):ng();
     },L);
     el("p",url,null,L).style.cssText="user-select:all;word-break:break-all;font-size:13px";
     const count=g.squad.reduce((a,n)=>a+n,0),cost=g.squad.reduce((a,n,i)=>a+n*g.classes[i].cost,0);
@@ -104,12 +111,24 @@ function render(){
     });
     el("p","5人の時は、先に＋で追加してから−で外すと入れ替えられます",null,L);
     TEAMS.forEach((t,i)=>el("button",t+"に入る",()=>send({t:"team",team:i}),L));
-    if(g.isHost)for(const [map,n] of [["urban","市街地"],["field","屋外"],["indoor","屋内"]])el("button",n+"で開始",()=>send({t:"start",map}),L).disabled=new Set(g.players.map(p=>p.team)).size<2;
+    el("h3","CPU戦："+["なし","弱い","普通","強い"][g.cpu||0],null,L);
+    if(g.isHost)["なし","弱い","普通","強い"].forEach((n,i)=>el("button",n,()=>send({t:"cpu",level:i}),L));
+    el("br","",null,L);
+    const M={hold:"拠点占領",defend:"拠点防衛",supply:"物資回収",hostage:"人質救出"};
+    el("h3",`任務：${M[g.mission||"hold"]}　${g.limit||20}ラウンド`,null,L);
+    if(g.isHost){
+      for(const k in M)el("button",M[k],()=>send({t:"rule",mission:k}),L);
+      el("br","",null,L);
+      for(const n of [15,20,30])el("button",n+"R",()=>send({t:"rule",limit:n}),L);
+      el("br","",null,L);
+    }
+    const used=new Set(g.players.map(p=>p.team)).size;
+    if(g.isHost)for(const [map,n] of [["urban","市街地"],["field","屋外"],["indoor","屋内"]])el("button",n+"で開始",()=>send({t:"start",map}),L).disabled=(g.mission||"hold")==="hold"?(g.cpu?used>3:used<2):used!==(g.cpu?1:2);
     else el("p","ホストの開始を待っています",null,L);
     return;
   }
   const t=g.teams[g.turn],u=g.units[sel];
-  $("top").textContent=g.winner!==undefined?TEAMS[g.winner]+"チームの勝利！":`ルーム ${code}　ラウンド${g.round}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　AP ${u.ap} 弾${u.ammo}/${g.classes[u.c].mag} ${["無傷","軽傷","中傷","重傷","行動不能"][u.inj]}`:"")+(g.log.length?"｜"+g.log.join(" / "):"");
+  $("top").textContent=g.winner!==undefined?(g.winner<0?"引き分け":TEAMS[g.winner]+"チームの勝利！"):`${MISSION()}　R${g.round}/${g.limit}　${TEAMS[t]}チームの番`+(myTurn()?"（あなたも行動できます）":"")+(u?`　AP ${u.ap} 弾${u.ammo}/${g.classes[u.c].mag} ${["無傷","軽傷","中傷","重傷","行動不能"][u.inj]}`:"")+(g.log.length?"｜"+g.log.join(" / "):"");
   if(g.winner!==undefined&&g.isHost)el("button","ロビーへ",()=>send({t:"lobby"}),$("top"));
   $("top").style.color=COLORS[t];
   $("end").disabled=!myTurn();
@@ -133,8 +152,13 @@ function draw(){
   const u=g.units[sel];
   if(u&&u.owner===g.you&&myTurn())for(const i in distances(u))box(+i,"#52685c");
   if(target!==null)box(target,"#d9dccb");
+  const frame=(p,color)=>{c.strokeStyle=color;c.lineWidth=3;c.strokeRect((p.x-2)*cell,(p.y-2)*cell,cell*5,cell*5)};
+  if(g.zone)frame(g.zone,"#f2e9a0");
+  if(g.home)frame(g.home,"#9fd6c2");
   c.textAlign="center";c.textBaseline="middle";c.font=`bold ${cell*.5}px system-ui`;
   g.ghosts.forEach(s=>{c.fillStyle="#b9bdb4";c.fillText("?",(s.x+.5)*cell,(s.y+.5)*cell)});
+  const text=(s,x,y,color)=>{c.fillStyle=color;c.fillText(s,(x+.5)*cell,(y+.5)*cell)};
+  if(g.item&&g.item.by===null)text(g.mission==="hostage"?"人":"物",g.item.x,g.item.y,"#fff");
   g.units.forEach((v,i)=>{
     if(!v)return;
     const x=(v.x+.5)*cell,y=(v.y+.5)*cell;
@@ -142,14 +166,17 @@ function draw(){
     c.lineWidth=3;c.strokeStyle=i===sel?"#fff":v.owner===g.you?"#111":COLORS[v.team];c.stroke();
     c.fillStyle="#111";c.fillText(v.inj===4?"×":g.classes[v.c].mark+v.ap,x,y);
     c.fillStyle="#ff5a4d";for(let k=0;k<v.inj&&k<3;k++)c.fillRect(x-cell*.35+k*cell*.25,y+cell*.34,cell*.18,cell*.14);
+    if(g.item&&g.item.by===i){c.strokeStyle="#f2e9a0";c.lineWidth=3;c.strokeRect(x-cell*.5,y-cell*.5,cell,cell)}
     if(v.watch){c.strokeStyle="#fff";c.lineWidth=1;c.strokeRect(x-cell*.45,y-cell*.45,cell*.9,cell*.9)}
   });
+  for(const p of g.pins)text("▼"+p.kind,p.to%S,Math.floor(p.to/S),"#ffd83d");
 }
 
 // 1回目のタップで行き先を選び、同じマスをもう一度タップで移動
 $("cv").onclick=e=>{
   const x=Math.floor(e.offsetX/cell),y=Math.floor(e.offsetY/cell),i=y*g.size+x;
   const hit=g.units.findIndex(v=>v&&v.x===x&&v.y===y),u=g.units[sel];
+  if($("kind").value){send({t:"pin",to:i,kind:$("kind").value});$("kind").value="";return}
   const v=g.units[hit],mine=u&&u.owner===g.you&&myTurn();
   const usable=mine&&(v?v.team!==u.team||(u.medic&&v!==u&&v.inj&&Math.abs(v.x-u.x)+Math.abs(v.y-u.y)===1):g.walls.includes(i)||g.lows.includes(i)?u.eng&&u.ap>=3&&Math.abs(x-u.x)+Math.abs(y-u.y)===1:distances(u)[i]);
   if(usable){
@@ -164,6 +191,11 @@ function next(){
   V.scrollTo((u.x+.5)*cell-V.clientWidth/2,(u.y+.5)*cell-V.clientHeight/2);
 }
 $("next").onclick=next;
+$("give").onclick=()=>{
+  const b=$("give");
+  if(b.textContent==="本当に投了"){send({t:"surrender"});b.textContent="投了";return}
+  b.textContent="本当に投了";setTimeout(()=>b.textContent="投了",3000);
+};
 for(const t of ["reload","watch"])$(t).onclick=()=>send({t,id:sel});
 $("in").onclick=()=>{cell=Math.min(44,cell+6);draw()};
 $("out").onclick=()=>{cell=Math.max(10,cell-6);draw()};
