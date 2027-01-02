@@ -1,4 +1,11 @@
 import html from "./index.html";
+import img0 from "./soldier0.png";
+import img1 from "./soldier1.png";
+import img2 from "./soldier2.png";
+import img3 from "./soldier3.png";
+import img4 from "./soldier4.png";
+import img5 from "./soldier5.png";
+const IMAGES = [img0, img1, img2, img3, img4, img5];
 
 export default {
   async fetch(req, env) {
@@ -8,11 +15,13 @@ export default {
       if (!/^[A-Z0-9]{5}$/.test(code)) return new Response("bad room", { status: 400 });
       return env.ROOM.get(env.ROOM.idFromName(code)).fetch(req);
     }
+    const n = url.pathname.match(/^\/soldier([0-5])\.png$/);
+    if (n) return new Response(IMAGES[n[1]], { headers: { "content-type": "image/png" } });
     return new Response(html, { headers: { "content-type": "text/html;charset=utf-8" } });
   }
 };
 
-const MAXAP = 6;
+const MAXAP = 2;
 const CLASSES = [
   { name: "ライフルマン", mark: "", cost: 90, range: 8, view: 9, mag: 5, dmg: 1 },
   { name: "衛生兵", mark: "＋", cost: 100, range: 5, view: 9, mag: 5, dmg: 1 },
@@ -215,7 +224,7 @@ function start(g, map) {
       // 下側の開始地点は内側へ向かって並べる
       const x = cx + n % 6, row = n / 6 | 0, y = cy > S / 2 ? cy + 5 - row : cy + row;
       // 先攻の初回はAP4
-      g.units.push({ owner, team: p.team, x, y, c, inj: 0, ammo: CLASSES[c].mag, medic: c === 1, eng: c === 2, ap: p.team === g.teams[0] ? 4 : MAXAP });
+      g.units.push({ owner, team: p.team, x, y, c, inj: 0, ammo: CLASSES[c].mag, medic: c === 1, eng: c === 2, ap: p.team === g.teams[0] ? 1 : MAXAP });
     });
   });
   const taken = new Set(g.units.map(u => u.y * S + u.x));
@@ -223,7 +232,12 @@ function start(g, map) {
   g.turn = 0; g.round = 1; g.started = true;
 }
 
-const AP = [6, 5, 4, 3, 0];
+const AP = [2, 2, 2, 1, 0];
+// 1回の移動で進めるマス数
+const moveRange = (g, u) => {
+  const r = [5, 4, 3, 2, 0][u.inj] + (u.c === 5 ? 1 : 0);
+  return g.mission === "hostage" && g.item.by === g.units.indexOf(u) ? Math.ceil(r / 2) : r;
+};
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 // 壁が間になければ見通せる
@@ -263,21 +277,21 @@ function shoot(g, a, t) {
 }
 
 function act(g, u, m) {
-  if (m.t === "reload" && u.ap >= 2 && u.ammo < CLASSES[u.c].mag) { u.ap -= 2; u.ammo = CLASSES[u.c].mag; }
-  if (m.t === "watch" && u.ap >= 3 && u.ammo && !u.shot) { u.ap = 0; u.watch = u.c === 4 ? 2 : 1; }
+  if (m.t === "reload" && u.ap >= 1 && u.ammo < CLASSES[u.c].mag) { u.ap -= 1; u.ammo = CLASSES[u.c].mag; }
+  if (m.t === "watch" && u.ap >= 1 && u.ammo) { u.ap = 0; u.watch = u.c === 4 ? 2 : 1; }
   if (m.t !== "tap") return;
   const S = g.size, x = m.to % S, y = Math.floor(m.to / S);
   const t = g.units.find(v => v.x === x && v.y === y && (v.team === u.team || sees(g, u.team, v)));
   if (t && t.team !== u.team) {
-    if (t.inj < 4 && u.ap >= 3 && u.ammo && !u.shot && dist(u, t) <= CLASSES[u.c].range && los(g, u, t)) { u.ap -= 3; u.shot = true; shoot(g, u, t); }
+    if (t.inj < 4 && u.ap >= 1 && u.ammo && dist(u, t) <= CLASSES[u.c].range && los(g, u, t)) { u.ap -= 1; shoot(g, u, t); }
   } else if (t) {
-    const cost = t.inj === 4 ? 4 : 3;
+    const cost = 1;
     if (u.medic && !t.gone && t !== u && t.inj && u.ap >= cost && Math.abs(u.x - x) + Math.abs(u.y - y) === 1) {
       u.ap -= cost; t.inj = t.inj === 4 ? 3 : t.inj - 1;
     }
   } else if (g.walls.includes(m.to) || g.lows.includes(m.to)) {
-    if (u.eng && u.ap >= 3 && Math.abs(u.x - x) + Math.abs(u.y - y) === 1) {
-      u.ap -= 3; g.walls = g.walls.filter(i => i !== m.to); g.lows = g.lows.filter(i => i !== m.to);
+    if (u.eng && u.ap >= 1 && Math.abs(u.x - x) + Math.abs(u.y - y) === 1) {
+      u.ap -= 1; g.walls = g.walls.filter(i => i !== m.to); g.lows = g.lows.filter(i => i !== m.to);
     }
   } else walk(g, u, m.to);
   remember(g);
@@ -286,24 +300,24 @@ function act(g, u, m) {
 
 // 1マスずつ移動し、警戒射撃を受ける
 function walk(g, u, to) {
-  const S = g.size, idx = g.units.indexOf(u);
-  let step = u.inj === 3 ? 2 : 1;
-  if (g.mission === "hostage" && g.item.by === idx) step = 2;
+  const S = g.size, idx = g.units.indexOf(u), range = moveRange(g, u);
+  if (u.ap < 1) return;
   const known = g.units.filter(v => v.team === u.team || sees(g, u.team, v));
   const blocked = new Set([...g.walls, ...g.lows, ...known.map(v => v.y * S + v.x)]);
   const from = u.y * S + u.x, prev = { [from]: null }, d = { [from]: 0 }, q = [from];
   for (const c of q) for (const n of [c - S, c + S, c % S ? c - 1 : -1, c % S < S - 1 ? c + 1 : -1]) {
-    if (n < 0 || n >= S * S || n in d || blocked.has(n) || (d[c] + 1) * step > u.ap) continue;
+    if (n < 0 || n >= S * S || n in d || blocked.has(n) || d[c] >= range) continue;
     d[n] = d[c] + 1; prev[n] = c; q.push(n);
   }
   if (!d[to]) return;
+  u.ap -= 1;
   const path = [];
   for (let c = to; c !== from; c = prev[c]) path.unshift(c);
   for (const c of path) {
-    if (g.winner !== undefined || u.ap < step || u.inj === 4 || g.units.some(v => v.y * S + v.x === c)) break;
+    if (g.winner !== undefined || u.inj === 4 || g.units.some(v => v.y * S + v.x === c)) break;
     const viewers = () => g.teams.filter(t => t === u.team || sees(g, t, u));
     const was = viewers(), px = u.x, py = u.y;
-    u.x = c % S; u.y = Math.floor(c / S); u.ap = Math.max(0, u.ap - step);
+    u.x = c % S; u.y = Math.floor(c / S);
     (g.moves ||= []).push({ i: idx, px, py, x: u.x, y: u.y, team: u.team, c: u.c, was, now: viewers() });
     for (const e of g.units) {
       if (u.inj < 4 && e.team !== u.team && e.watch && e.inj < 4 && e.ammo && dist(e, u) <= CLASSES[e.c].range && los(g, e, u)) {
@@ -313,7 +327,7 @@ function walk(g, u, to) {
     remember(g);
     const it = g.item;
     if (it && u.inj < 4 && u.team !== g.defender) {
-      if (it.by === null && near(u, it, 1)) { it.by = idx; if (g.mission === "hostage") step = 2; }
+      if (it.by === null && near(u, it, 1)) { it.by = idx; }
       if (it.by === idx) { it.x = u.x; it.y = u.y; if (near(u, g.home, 2)) g.winner = u.team; }
     }
   }
@@ -433,7 +447,8 @@ function runCpu(g) {
     };
     if (!u.ammo) act(g, u, { t: "reload" });
     shootNow();
-    if (u.shot || u.inj === 4) continue;
+    if (level > 1) shootNow();
+    if (!u.ap || u.inj === 4 || u.ap < AP[u.inj]) continue;
     let goals = visible();
     if (!goals.length) goals = Object.values(g.seen[team] || {}).filter(s => !s.down && g.round - s.round <= 3);
     if (level === 3 && u.medic) { const down = friends.filter(v => v.inj); if (down.length) goals = down; }
@@ -453,13 +468,12 @@ function runCpu(g) {
       if (n >= 0 && n < S * S && !(n in d) && !block.has(n)) { d[n] = d[i] + 1; q.push(n); }
     }
     // 射撃分のAPを残して移動する
-    // 敵の情報がない間は全APで索敵する
-    const budget = level === 1 ? Math.min(searching ? 4 : 3, u.ap) : searching ? u.ap : u.ap - 3;
+    const budget = level === 1 ? Math.min(3, moveRange(g, u)) : moveRange(g, u);
     const known = g.units.filter(v => v.team === team || sees(g, team, v));
     const taken = new Set([...block, ...known.map(v => v.y * S + v.x)]);
-    const from = u.y * S + u.x, steps = { [from]: 0 }, open = [from], cost = u.inj === 3 ? 2 : 1;
+    const from = u.y * S + u.x, steps = { [from]: 0 }, open = [from];
     for (const i of open) for (const n of [i - S, i + S, i % S ? i - 1 : -1, i % S < S - 1 ? i + 1 : -1]) {
-      if (n >= 0 && n < S * S && !(n in steps) && !taken.has(n) && (steps[i] + 1) * cost <= budget) { steps[n] = steps[i] + 1; open.push(n); }
+      if (n >= 0 && n < S * S && !(n in steps) && !taken.has(n) && steps[i] < budget) { steps[n] = steps[i] + 1; open.push(n); }
     }
     const covered = i => level === 3 && goals.some(t => {
       const x = i % S, y = i / S | 0, dx = Math.sign(t.x - x), dy = Math.sign(t.y - y);
@@ -470,6 +484,6 @@ function runCpu(g) {
     if (best !== from) act(g, u, { t: "tap", to: best });
     if (u.inj === 4 || level === 1) continue;
     shootNow();
-    if (!u.shot) act(g, u, { t: "watch" });
+    if (u.ap) act(g, u, { t: "watch" });
   }
 }

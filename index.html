@@ -30,7 +30,7 @@ canvas{display:block}
 <script>
 const $=id=>document.getElementById(id);
 const COLORS=["#4d9de0","#e15554","#5bb35b","#e1bc29"],TEAMS=["青","赤","緑","黄"];
-let anim=null,raf=0,vision=new Set(),ws,g,code,sel=null,target=null,cell=28,centered=false;
+let anim=null,raf=0,vision=new Set(),ws,g,code,sel=null,target=null,cell=36,centered=false;
 const store=(k,v)=>{try{if(v!==undefined)localStorage.setItem(k,v);return localStorage.getItem(k)}catch{return null}};
 const pid=store("pid")||store("pid",Math.random().toString(36).slice(2)+Date.now().toString(36))||Math.random().toString(36).slice(2);
 $("name").value=store("name")||"";
@@ -68,11 +68,14 @@ function el(tag,text,click,parent){
 const myTurn=()=>g.players[g.you].team===g.teams[g.turn]&&!g.players[g.you].done;
 
 function distances(u){
-  const S=g.size,from=u.y*S+u.x,step=u.inj===3||(g.mission==="hostage"&&g.units[g.item?.by]===u)?2:1;
+  const S=g.size,from=u.y*S+u.x;
+  if(u.ap<1)return{};
+  let range=[5,4,3,2,0][u.inj]+(u.c===5?1:0);
+  if(g.mission==="hostage"&&g.units[g.item?.by]===u)range=Math.ceil(range/2);
   const blocked=new Set([...g.walls,...g.lows,...g.units.filter(Boolean).map(v=>v.y*S+v.x)]);
   const d={[from]:0},queue=[from];
   for(const c of queue){
-    if((d[c]+1)*step>u.ap)continue;
+    if(d[c]>=range)continue;
     for(const n of [c-S,c+S,c%S?c-1:-1,c%S<S-1?c+1:-1]){
       if(n<0||n>=S*S||n in d||blocked.has(n))continue;
       d[n]=d[c]+1;queue.push(n);
@@ -180,6 +183,7 @@ function render(){
 }
 
 const bg=document.createElement("canvas"),facing={};
+const IMG=[0,1,2,3,4,5].map(i=>{const m=new Image();m.onload=()=>g?.started&&draw(false);m.src=`/soldier${i}.png`;return m});
 const hash=i=>(i*2654435761>>>0)%97;
 const rect=(c,color,x,y,w,h)=>{c.fillStyle=color;c.fillRect(x,y,w,h)};
 const disc=(c,color,x,y,rx,ry=rx)=>{c.fillStyle=color;c.beginPath();c.ellipse(x,y,rx,ry,0,0,7);c.fill()};
@@ -238,14 +242,8 @@ function soldier(c,v,x,y,angle,selected){
   disc(c,"#0006",x+s*.06,y+s*.12,s*.38,s*.3);
   if(selected||v.owner===g.you){c.strokeStyle=selected?"#fff":"#111";c.lineWidth=selected?3:2;c.beginPath();c.arc(x,y,s*.46,0,7);c.stroke()}
   c.save();c.translate(x,y);c.rotate(down?1.57:angle);
-  disc(c,down?"#666":COLORS[v.team],0,0,s*.22,s*.38); // 肩
-  if(!down){
-    const len=[.5,.34,.4,.66,.54,.36][v.c]*s;
-    rect(c,"#161616",s*.06,s*.08,len,s*(v.c===4?.15:.09));
-    if(v.c===3)rect(c,"#161616",s*.2,s*.02,s*.16,s*.07);
-    disc(c,"#e0b48c",s*.2,s*.14,s*.08);
-  }
-  disc(c,"#2b332c",0,0,s*.2);disc(c,COLORS[v.team],0,0,s*.09); // ヘルメット
+  disc(c,down?"#555":COLORS[v.team],0,0,s*.36); // 足元の丸がチームの色
+  if(IMG[v.c].complete&&IMG[v.c].naturalWidth){c.globalAlpha=down?.45:1;c.drawImage(IMG[v.c],-s*.65,-s*.65,s*1.3,s*1.3);c.globalAlpha=1}
   c.restore();
 }
 function draw(full=true){
@@ -283,7 +281,7 @@ $("cv").onclick=e=>{
   const hit=g.units.findIndex(v=>v&&v.x===x&&v.y===y),u=g.units[sel];
   if($("kind").value){send({t:"pin",to:i,kind:$("kind").value});$("kind").value="";return}
   const v=g.units[hit],mine=u&&u.owner===g.you&&myTurn();
-  const usable=mine&&(v?v.team!==u.team||(u.medic&&v!==u&&v.inj&&Math.abs(v.x-u.x)+Math.abs(v.y-u.y)===1):g.walls.includes(i)||g.lows.includes(i)?u.eng&&u.ap>=3&&Math.abs(x-u.x)+Math.abs(y-u.y)===1:distances(u)[i]);
+  const usable=mine&&(v?v.team!==u.team||(u.medic&&v!==u&&v.inj&&Math.abs(v.x-u.x)+Math.abs(v.y-u.y)===1):g.walls.includes(i)||g.lows.includes(i)?u.eng&&u.ap>=1&&Math.abs(x-u.x)+Math.abs(y-u.y)===1:distances(u)[i]);
   if(usable){
     if(target===i){send({t:"tap",id:sel,to:i});target=null}else target=i;
   }else{if(v)sel=hit;target=null}
