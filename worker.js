@@ -368,14 +368,15 @@ function makeMap(g, map, spawns) {
   const scatter = (set, rate) => { for (let i = 0; i < S * S; i++) if (Math.random() < rate && !W.has(i)) put(set, i % S, i / S | 0); };
   g.roofs = []; g.map = map;
   if (map === "field") {
-    for (let i = 0; i < S * S / 35; i++) {
+    for (let i = 0; i < S * S / 22; i++) {
       let x = rnd(S), y = rnd(S);
-      for (let k = rnd(5); k >= 0; k--) { put(W, x, y); Math.random() < 0.5 ? x++ : y++; }
+      const flat = Math.random() < 0.5;
+      for (let k = 2 + rnd(5); k > 0; k--) { put(W, x, y); flat ? x++ : y++; }
     }
-    scatter(L, 0.06);
+    scatter(L, 0.04);
   } else if (map === "urban") {
-    for (let by = 1; by + 8 <= S; by += 10) for (let bx = 1; bx + 8 <= S; bx += 10) {
-      const bw = 6 + rnd(3), bh = 6 + rnd(3), mid = bx + (bw >> 1);
+    for (let by = 1; by + 6 <= S; by += 7) for (let bx = 1; bx + 6 <= S; bx += 7) {
+      const bw = 5 + rnd(2), bh = 5 + rnd(2), mid = bx + (bw >> 1);
       if (inSpawn(bx, by, bw, bh)) continue;
       const doors = [[bx + 1 + rnd(2), by], [bx + bw - 2, by + bh - 1], [bx, by + 2 + rnd(bh - 4)], [bx + bw - 1, by + 2 + rnd(bh - 4)]];
       const inner = by + 1 + rnd(bh - 2);
@@ -385,15 +386,15 @@ function makeMap(g, map, spawns) {
       }
       g.roofs.push([bx, by, bw, bh]);
     }
-    scatter(L, 0.04);
+    scatter(L, 0.03);
   } else {
-    scatter(L, 0.05);
-    for (let line = 8; line < S - 1; line += 8) for (let s = 0; s < S; s += 8) {
-      const d1 = s + 1 + rnd(5), d2 = s + 1 + rnd(5);
-      for (let i = s; i < Math.min(S, s + 8); i++) {
-        if (i !== d1 && i !== d1 + 1) { L.delete(i * S + line); put(W, line, i); }
+    scatter(L, 0.03);
+    for (let line = 5; line < S - 1; line += 5) for (let s = 0; s < S; s += 5) {
+      const d1 = s + 1 + rnd(4), d2 = s + 1 + rnd(4);
+      for (let i = s; i < Math.min(S, s + 5); i++) {
+        if (i !== d1) { L.delete(i * S + line); put(W, line, i); }
         else { L.delete(i * S + line - 1); L.delete(i * S + line); L.delete(i * S + line + 1); }
-        if (i !== d2 && i !== d2 + 1) { L.delete(line * S + i); put(W, i, line); }
+        if (i !== d2) { L.delete(line * S + i); put(W, i, line); }
         else { L.delete((line - 1) * S + i); L.delete(line * S + i); L.delete((line + 1) * S + i); }
       }
     }
@@ -404,7 +405,7 @@ function makeMap(g, map, spawns) {
 function fair(g, spawns) {
   const S = g.size, all = [...g.walls, ...g.lows];
   const cover = spawns.map(([x, y]) => all.filter(i => Math.hypot(i % S - x - 3, (i / S | 0) - y - 3) <= 11).length);
-  if (Math.max(...cover) - Math.min(...cover) > 20) return false;
+  if (Math.max(...cover) - Math.min(...cover) > 35) return false;
   const seen = new Set(all), q = [(spawns[0][1] + 2) * S + spawns[0][0] + 2];
   seen.add(q[0]);
   for (const c of q) for (const n of [c - S, c + S, c % S ? c - 1 : -1, c % S < S - 1 ? c + 1 : -1]) {
